@@ -43,6 +43,7 @@ linters:
             - github.com/kovetskiy/docopt-go
             - github.com/charmbracelet/log
             - github.com/reconquest/karma-go
+            - github.com/tphakala/go-opus
     embeddedstructfieldcheck:
       forbid-mutex: true
     errcheck:
@@ -98,6 +99,8 @@ linters:
         - module: github.com/kovetskiy/docopt-go
         - module: github.com/reconquest/karma-go
         - module: github.com/reconquest/karma-go/cmd/karmalint
+        - module: github.com/tphakala/go-opus
+        - module: github.com/tphakala/simd
         - module: golang.org/x/mod
         - module: golang.org/x/sync
         - module: golang.org/x/tools
@@ -221,9 +224,6 @@ linters:
       - text: "github.com/reconquest/karma-go"
         linters:
           - wrapcheck
-      - path: ^internal/adpcm/adpcm\.go$
-        linters:
-          - gochecknoglobals
       - path: ^cmd/chirik/client\.go$
         linters:
           - containedctx
@@ -236,7 +236,7 @@ linters:
         linters:
           - gosec
       - text: "G115"
-        path: ^(cmd/chirik/chirp_audio\.go|internal/(adpcm|audio|proto)/.*\.go)$
+        path: ^(cmd/chirik/chirp_audio\.go|internal/(audio|proto)/.*\.go)$
         linters:
           - gosec
       - path: ^cmd/chirik/exchange_relay\.go$
@@ -245,10 +245,6 @@ linters:
       - path: ^cmd/chirik/terminal\.go$
         linters:
           - unqueryvet
-      - path: ^internal/adpcm/adpcm\.go$
-        text: "confusing-naming: Method 'decode'"
-        linters:
-          - revive
       - path: ^cmd/chirik/client\.go$
         text: "type manager is unused"
         linters:

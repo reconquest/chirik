@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tphakala/go-opus/opus"
+
 	"chirik/internal/audio"
 	sessioncrypto "chirik/internal/crypto"
 	"chirik/internal/proto"
@@ -267,7 +269,7 @@ func TestManagerPeerHandshakeAndAudio(t *testing.T) {
 		"peer sessions",
 	)
 
-	payload := make([]byte, proto.PlainFrame)
+	payload := audioTestFrame(t)
 	managerA.frames <- payload
 	waitClosed(t, playbackB.written, "manager B playback")
 
@@ -349,7 +351,7 @@ func TestManagerExchangePrefersDirectHandshakeAndAudio(t *testing.T) {
 		"relayed peer sessions",
 	)
 
-	managerA.frames <- make([]byte, proto.PlainFrame)
+	managerA.frames <- audioTestFrame(t)
 	waitClosed(t, playbackB.written, "relayed manager B playback")
 	if playbackB.bytesWritten() != proto.FrameSamples*2 {
 		t.Fatalf("relayed playback B bytes = %d", playbackB.bytesWritten())
@@ -460,7 +462,7 @@ func TestManagerExchangeFallsBackToRelay(t *testing.T) {
 		t.Fatalf("relay activated before direct window: %s", elapsed)
 	}
 
-	managerA.frames <- make([]byte, proto.PlainFrame)
+	managerA.frames <- audioTestFrame(t)
 	waitClosed(t, playbackB.written, "fallback relay playback")
 	if playbackB.bytesWritten() != proto.FrameSamples*2 {
 		t.Fatalf("fallback relay playback bytes = %d", playbackB.bytesWritten())
@@ -1057,6 +1059,30 @@ type playbackTest struct {
 	mu      sync.Mutex
 	bytes   int
 	closed  bool
+}
+
+func audioTestFrame(t *testing.T) []byte {
+	t.Helper()
+
+	encoder, err := opus.NewEncoder(opus.EncoderConfig{
+		SampleRate: proto.SampleRate,
+		Channels:   proto.Channels,
+		Bitrate:    proto.AudioCodecBitrate,
+		CBR:        true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	payload := make([]byte, proto.PlainFrame)
+	encoded, err := encoder.Encode(
+		make([]int16, proto.FrameSamples), payload,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return payload[:encoded]
 }
 
 func managerTestNew(

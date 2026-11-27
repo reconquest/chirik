@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"math"
 	"sync"
@@ -10,8 +11,8 @@ import (
 	"time"
 
 	"github.com/reconquest/karma-go"
+	"github.com/tphakala/go-opus/opus"
 
-	"chirik/internal/adpcm"
 	"chirik/internal/audio"
 	"chirik/internal/proto"
 )
@@ -219,6 +220,32 @@ func (client *client) voicePacketSend(item *link, packet []byte) error {
 	return nil
 }
 
+func (item *link) decodeAudio(payload []byte) ([]int16, error) {
+	if item.decoder == nil {
+		decoder, err := opus.NewDecoder(proto.SampleRate, proto.Channels)
+		if err != nil {
+			return nil, karma.Format(err, "create Opus decoder")
+		}
+
+		item.decoder = decoder
+	}
+
+	pcm := make([]int16, proto.FrameSamples)
+
+	samples, err := item.decoder.Decode(payload, pcm)
+	if err != nil {
+		return nil, karma.Format(err, "decode Opus packet")
+	}
+
+	if samples != proto.FrameSamples {
+		return nil, fmt.Errorf(
+			"decoded %d samples, want %d", samples, proto.FrameSamples,
+		)
+	}
+
+	return pcm, nil
+}
+
 func (client *client) audioReceive(
 	item *link,
 	seq uint64,
@@ -239,11 +266,16 @@ func (client *client) audioReceive(
 		missing = seq - item.lastAudioSeq - 1
 	}
 
-	state := adpcm.State{
-		Predictor: int16(binary.BigEndian.Uint16(payload[0:2])),
-		StepIndex: payload[2],
+	pcm, err := item.decodeAudio(payload)
+	if err != nil {
+		if client.logger != nil {
+			client.logger.Print(
+				"ERROR ", karma.Format(err, "decode peer audio"),
+			)
+		}
+
+		return false
 	}
-	pcm := adpcm.Decode(state, payload[proto.StateBytes:])
 
 	if missing != 0 {
 		item.concealer.Recover(pcm)
@@ -304,16 +336,27 @@ func captureRun(
 ) {
 	defer workers.Done()
 
+	encoder, err := opus.NewEncoder(opus.EncoderConfig{
+		SampleRate: proto.SampleRate,
+		Channels:   proto.Channels,
+		Bitrate:    proto.AudioCodecBitrate,
+		CBR:        true,
+	})
+	if err != nil {
+		report(ctx, events, karma.Format(err, "create audio encoder"))
+
+		return
+	}
+
 	var (
-		encoder    adpcm.State
 		frameBytes = make([]byte, proto.FrameSamples*pcmSampleBytes)
 		pcm        = make([]int16, proto.FrameSamples)
 	)
 
 	for {
-		_, err := io.ReadFull(capture, frameBytes)
-		if err != nil {
-			report(ctx, events, karma.Format(err, "capture audio"))
+		_, readErr := io.ReadFull(capture, frameBytes)
+		if readErr != nil {
+			report(ctx, events, karma.Format(readErr, "capture audio"))
 
 			return
 		}
@@ -328,16 +371,17 @@ func captureRun(
 			)
 		}
 
-		snapshot := encoder
-		encoded := adpcm.Encode(&encoder, pcm)
 		payload := make([]byte, proto.PlainFrame)
-		binary.BigEndian.PutUint16(payload[0:2], uint16(snapshot.Predictor))
 
-		payload[2] = snapshot.StepIndex
-		copy(payload[proto.StateBytes:], encoded)
+		encoded, encodeErr := encoder.Encode(pcm, payload)
+		if encodeErr != nil {
+			report(ctx, events, karma.Format(encodeErr, "encode audio"))
+
+			return
+		}
 
 		select {
-		case frames <- payload:
+		case frames <- payload[:encoded]:
 		case <-ctx.Done():
 			return
 		}

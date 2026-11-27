@@ -34,11 +34,17 @@ func TestAudioQuality(t *testing.T) {
 		t.Fatalf("received %d bytes, want %d", len(received), len(reference))
 	}
 
+	delay := (proto.SampleRate/400 + proto.SampleRate/250) * pcmSampleBytes
+	alignedReference := reference[:len(reference)-delay]
+	alignedReceived := received[delay:]
+
 	var signal, noise, energy, peak float64
 	clipped := 0
-	for offset := 0; offset < len(reference); offset += pcmSampleBytes {
-		original := float64(int16(binary.LittleEndian.Uint16(reference[offset:])))
-		sample := int16(binary.LittleEndian.Uint16(received[offset:]))
+	for offset := 0; offset < len(alignedReference); offset += pcmSampleBytes {
+		original := float64(
+			int16(binary.LittleEndian.Uint16(alignedReference[offset:])),
+		)
+		sample := int16(binary.LittleEndian.Uint16(alignedReceived[offset:]))
 		value := float64(sample)
 		difference := original - value
 		signal += original * original
@@ -50,12 +56,12 @@ func TestAudioQuality(t *testing.T) {
 		}
 	}
 
-	samples := len(reference) / pcmSampleBytes
+	samples := len(alignedReference) / pcmSampleBytes
 	snr := 10 * math.Log10(signal/noise)
 	peakDBFS := 20 * math.Log10(peak/32768)
 	rmsDBFS := 20 * math.Log10(math.Sqrt(energy/float64(samples))/32768)
 	t.Logf(
-		"synthetic full-pipeline fidelity only: SNR=%.2f dB, "+
+		"synthetic delay-aligned full-pipeline fidelity: SNR=%.2f dB, "+
 			"received peak=%.2f dBFS, RMS=%.2f dBFS, "+
 			"clipped=%d, duration=%.2f s",
 		snr, peakDBFS, rmsDBFS, clipped,
@@ -170,9 +176,6 @@ func audioQualityRoundTrip(t *testing.T, reference []byte) []byte {
 			}
 			if len(payload) != proto.PlainFrame {
 				t.Fatalf("frame %d: payload length = %d", frameCount, len(payload))
-			}
-			if payload[2] > 88 {
-				t.Fatalf("frame %d: invalid ADPCM step index %d", frameCount, payload[2])
 			}
 			packet, err := sender.Seal(proto.Type_Audio, payload)
 			if err != nil {

@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tphakala/go-opus/opus"
+
 	"chirik/internal/audio"
 	sessioncrypto "chirik/internal/crypto"
 	"chirik/internal/proto"
@@ -51,6 +53,7 @@ type link struct {
 	probeStarted         time.Time
 
 	playback     audio.PlaybackWriter
+	decoder      *opus.Decoder
 	concealer    audio.Concealer
 	lastAudioSeq uint64
 

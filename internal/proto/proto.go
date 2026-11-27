@@ -8,12 +8,14 @@ import (
 )
 
 const (
-	SampleRate   = 48000
-	Channels     = 1
-	FrameSamples = 480
-	FrameBytes   = 240
-	StateBytes   = 3
-	PlainFrame   = StateBytes + FrameBytes
+	SampleRate        = 48000
+	Channels          = 1
+	FrameSamples      = 960
+	AudioCodecBitrate = 128000
+
+	AudioPacketsPerSecond = SampleRate / FrameSamples
+	FrameBytes            = AudioCodecBitrate / AudioPacketsPerSecond / 8
+	PlainFrame            = FrameBytes
 
 	Type_Audio         = byte(0x00)
 	Type_Request       = byte(0x04)
@@ -32,7 +34,6 @@ const (
 	MaxHandleBytes = 255
 
 	AudioPacketBytes        = EnvelopeHeader + PlainFrame + TagBytes
-	AudioPacketsPerSecond   = SampleRate / FrameSamples
 	AudioPayloadBitrate     = AudioPacketBytes * AudioPacketsPerSecond * 8
 	AudioIPv4UDPHeaderBytes = 20 + 8
 	AudioIPv4UDPBitrate     = (AudioPacketBytes + AudioIPv4UDPHeaderBytes) *

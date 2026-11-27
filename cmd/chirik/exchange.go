@@ -169,13 +169,9 @@ func (server *exchangeServer) run(ctx context.Context) error {
 
 	var workers sync.WaitGroup
 
-	workers.Add(1)
-
-	go func() {
-		defer workers.Done()
-
+	workers.Go(func() {
 		server.sweepLoop(ctx.Done())
-	}()
+	})
 
 	err := server.serve()
 

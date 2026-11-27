@@ -275,19 +275,19 @@ func TestPeerListRejectsMalformedPayload(t *testing.T) {
 }
 
 func TestAudioBitrate(t *testing.T) {
-	if AudioPacketBytes != 268 {
-		t.Fatalf("audio packet bytes = %d, want 268", AudioPacketBytes)
+	if AudioPacketBytes != 345 {
+		t.Fatalf("audio packet bytes = %d, want 345", AudioPacketBytes)
 	}
 
-	if AudioPacketsPerSecond != 100 {
-		t.Fatalf("audio packets per second = %d, want 100", AudioPacketsPerSecond)
+	if AudioPacketsPerSecond != 50 {
+		t.Fatalf("audio packets per second = %d, want 50", AudioPacketsPerSecond)
 	}
 
-	if AudioPayloadBitrate != 214400 {
-		t.Fatalf("audio payload bitrate = %d, want 214400", AudioPayloadBitrate)
+	if AudioPayloadBitrate != 138000 {
+		t.Fatalf("audio payload bitrate = %d, want 138000", AudioPayloadBitrate)
 	}
 
-	if AudioIPv4UDPBitrate != 236800 {
-		t.Fatalf("audio IPv4/UDP bitrate = %d, want 236800", AudioIPv4UDPBitrate)
+	if AudioIPv4UDPBitrate != 149200 {
+		t.Fatalf("audio IPv4/UDP bitrate = %d, want 149200", AudioIPv4UDPBitrate)
 	}
 }
