@@ -40,11 +40,10 @@ func (client *client) muteStateReceive(item *link, payload []byte) bool {
 	}
 
 	client.peerMuted[item.handle] = muted
-	client.output.lineWrite(
-		fmt.Sprintf("peer %s %s", item.handle, muteLabel(muted)),
-	)
-
 	if known || muted {
+		client.output.lineWrite(
+			fmt.Sprintf("peer %s: %s", muteLabel(muted), item.handle),
+		)
 		client.peerCueQueue(muteCue(muted))
 	}
 
