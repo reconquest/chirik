@@ -183,7 +183,7 @@ func (server *exchangeServer) registrationHandle(
 		session: session.voice,
 	}
 
-	err := discovery.sendRecords(channel, recipient, nil)
+	err := discovery.sendRecords(channel, recipient, server.discoveryRecords(channel, handle))
 	if err != nil {
 		server.logger.Print("ERROR ", err)
 	}

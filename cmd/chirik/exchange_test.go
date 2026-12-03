@@ -50,8 +50,8 @@ func TestExchangeRegistersAndBroadcasts(t *testing.T) {
 
 	sessionB := exchangeClientSession(t, clientB, serverAddr, pair.Public())
 	peersB := exchangeRegister(t, clientB, serverAddr, sessionB, "Bob", channel)
-	if len(peersB) != 0 {
-		t.Fatalf("passive joiner peer list = %+v", peersB)
+	if len(peersB) != 1 || peersB[0].Handle != "Alice" || peersB[0].Addr().String() != clientA.LocalAddr().String() {
+		t.Fatalf("joiner peer list = %+v", peersB)
 	}
 
 	kind, _, payload, err := sessionA.Open(udpRead(t, clientA))
@@ -65,8 +65,8 @@ func TestExchangeRegistersAndBroadcasts(t *testing.T) {
 	}
 
 	peersB = exchangeRegister(t, clientB, serverAddr, sessionB, "Bob", channel)
-	if len(peersB) != 0 {
-		t.Fatalf("duplicate passive registration peers = %+v", peersB)
+	if len(peersB) != 1 || peersB[0].Handle != "Alice" || peersB[0].Addr().String() != clientA.LocalAddr().String() {
+		t.Fatalf("duplicate registration peers = %+v", peersB)
 	}
 	expectUDPTimeout(t, clientA, "duplicate registration broadcast")
 }
@@ -316,8 +316,8 @@ func TestExchangeReregistersSameEndpoint(t *testing.T) {
 
 	sessionA = exchangeClientSession(t, clientA, serverAddr, pair.Public())
 	peers := exchangeRegister(t, clientA, serverAddr, sessionA, "Alice", "room")
-	if len(peers) != 0 {
-		t.Fatalf("passive re-registration peers = %+v", peers)
+	if len(peers) != 1 || peers[0].Handle != "Bob" {
+		t.Fatalf("re-registration peers = %+v", peers)
 	}
 
 	s.mu.Lock()

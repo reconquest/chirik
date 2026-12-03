@@ -94,7 +94,7 @@ q  quit
 Both modes use the same discovery engine:
 
 - A valid request contains the sender handle, route-selected local IPv4 address, listening UDP port, and channel.
-- The exchange registers or refreshes the sender and replies to the joining client with an empty peer list.
+- The exchange registers or refreshes the sender and replies to the joining client with the other channel members’ public and LAN endpoints, so both sides can start direct KEX.
 - The exchange announces only the joining/changed handle's public and LAN endpoint records to existing clients.
 - Each authoritative endpoint record starts immediate direct KEX. One delayed relay candidate is also created for the handle.
 - If no direct path authenticates within two seconds, KEX begins through encrypted type `0x08` relay messages addressed by target handle.
