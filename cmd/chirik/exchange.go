@@ -26,7 +26,7 @@ Usage:
   chirik exchange -h | --help
 
 Arguments:
-  listen-address  IPv4 host and non-zero UDP port to listen on.
+  listen-address  IPv4 host and non-zero UDP/TCP port to listen on.
                   Use 0:<port> to listen on all IPv4 interfaces.
 
 Options:
@@ -43,6 +43,7 @@ Example:
 
 type exchangeServer struct {
 	conn            *net.UDPConn
+	listener        net.Listener
 	logger          *log.Logger
 	pair            *sessioncrypto.KeyPair
 	entries         map[string]map[proto.Handle]*exchangeEntry
@@ -95,7 +96,6 @@ func exchangeRun(args []string, stderr io.Writer, outputs ...io.Writer) int {
 
 		return 1
 	}
-	defer exchangeListenerClose(server, logger)
 
 	ctx, stop := signal.NotifyContext(
 		context.Background(),
@@ -133,7 +133,19 @@ func exchangeServerStart(
 		return nil, karma.Format(err, "listen for exchange datagrams")
 	}
 
+	config := net.ListenConfig{}
+
+	listener, err := config.Listen(
+		context.Background(), "tcp4", conn.LocalAddr().String(),
+	)
+	if err != nil {
+		_ = conn.Close()
+
+		return nil, karma.Format(err, "listen for exchange streams")
+	}
+
 	server := &exchangeServer{
+		listener: listener,
 		conn:     conn,
 		logger:   logger,
 		pair:     pair,
@@ -145,6 +157,7 @@ func exchangeServerStart(
 	public := pair.Public()
 	logger.Print("INFO ", karma.
 		Describe("address", conn.LocalAddr()).
+		Describe("transports", "udp4,tcp4").
 		Describe("public_key", base64.StdEncoding.EncodeToString(public[:])).
 		Format(nil, "exchange started"),
 	)
@@ -153,6 +166,13 @@ func exchangeServerStart(
 }
 
 func exchangeListenerClose(server *exchangeServer, logger *log.Logger) {
+	if server.listener != nil {
+		err := server.listener.Close()
+		if err != nil && !errors.Is(err, net.ErrClosed) {
+			logger.Print("ERROR ", karma.Format(err, "close TCP listener"))
+		}
+	}
+
 	err := server.conn.Close()
 	if err != nil && !errors.Is(err, net.ErrClosed) {
 		logger.Print("ERROR ", karma.Format(err, "exchange listener shutdown"))
@@ -163,11 +183,27 @@ func (server *exchangeServer) run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	closeConn := context.AfterFunc(ctx, func() { _ = server.conn.Close() })
+	server.discoveryEnsure()
 
-	defer closeConn()
+	closed := make(chan struct{})
 
-	var workers sync.WaitGroup
+	context.AfterFunc(ctx, func() {
+		exchangeListenerClose(server, server.logger)
+		close(closed)
+	})
+
+	var (
+		workers sync.WaitGroup
+		tcpErr  error
+	)
+
+	if server.listener != nil {
+		workers.Go(func() {
+			tcpErr = server.acceptTCP(ctx, &workers)
+
+			cancel()
+		})
+	}
 
 	workers.Go(func() {
 		server.sweepLoop(ctx.Done())
@@ -177,15 +213,15 @@ func (server *exchangeServer) run(ctx context.Context) error {
 
 	cancel()
 
-	closeErr := server.conn.Close()
-
+	<-closed
 	workers.Wait()
 
-	if err == nil && closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
-		return karma.Format(closeErr, "close exchange listener")
-	}
+	server.mu.Lock()
+	clear(server.entries)
+	clear(server.sessions)
+	server.mu.Unlock()
 
-	return err
+	return errors.Join(err, tcpErr)
 }
 
 func exchangeAddrResolve(raw string) (*net.UDPAddr, error) {
@@ -231,11 +267,20 @@ func (server *exchangeServer) handle(
 	addr *net.UDPAddr,
 	now time.Time,
 ) {
+	route := exchangeRoute{addr: addr, key: addr.String()}
+	server.handleRoute(packet, route, now)
+}
+
+func (server *exchangeServer) handleRoute(
+	packet []byte,
+	route exchangeRoute,
+	now time.Time,
+) {
 	if public, ok := proto.KEXParse(packet); ok {
-		server.kexHandle(addr, public, now)
+		server.kexHandle(route, public, now)
 
 		return
 	}
 
-	server.encryptedHandle(addr, packet, now)
+	server.encryptedHandle(route, packet, now)
 }

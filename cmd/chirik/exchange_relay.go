@@ -11,11 +11,11 @@ import (
 )
 
 type relayRoute struct {
-	source  proto.Handle
-	target  proto.Handle
-	channel string
-	addr    *net.UDPAddr
-	voice   *sessioncrypto.Session
+	source   proto.Handle
+	target   proto.Handle
+	channel  string
+	delivery exchangeRoute
+	voice    *sessioncrypto.Session
 }
 
 func (server *exchangeServer) relayHandle(
@@ -38,22 +38,11 @@ func (server *exchangeServer) relayHandle(
 		return
 	}
 
-	packet, err := route.voice.Seal(proto.Type_Relay, delivery)
+	err := route.send(server.conn, delivery)
 	if err != nil {
 		server.logger.Print("ERROR ", karma.
 			Describe("type", "RELAY").
-			Describe("to_addr", route.addr).
-			Format(err, "encrypt relay packet"),
-		)
-
-		return
-	}
-
-	err = datagramSend(server.conn, route.addr, packet)
-	if err != nil {
-		server.logger.Print("ERROR ", karma.
-			Describe("type", "RELAY").
-			Describe("to_addr", route.addr).
+			Describe("to_addr", route.delivery.addr).
 			Format(err, "send relay packet"),
 		)
 
@@ -66,11 +55,25 @@ func (server *exchangeServer) relayHandle(
 			Describe("channel", route.channel).
 			Describe("from_handle", route.source).
 			Describe("to_handle", route.target).
-			Describe("to_addr", route.addr).
+			Describe("to_addr", route.delivery.addr).
 			Describe("inner_bytes", len(inner)).
 			Format(nil, "packet sent"),
 		)
 	}
+}
+
+func (route *relayRoute) send(conn *net.UDPConn, payload []byte) error {
+	if stream := route.delivery.tcp; stream != nil {
+		stream.mu.Lock()
+		defer stream.mu.Unlock()
+	}
+
+	packet, err := route.voice.Seal(proto.Type_Relay, payload)
+	if err != nil {
+		return karma.Format(err, "encrypt relay packet")
+	}
+
+	return route.delivery.write(conn, packet)
 }
 
 func (server *exchangeServer) relayRouteFor(
@@ -94,11 +97,11 @@ func (server *exchangeServer) relayRouteFor(
 	session.seen = now
 
 	return relayRoute{
-		source:  session.handle,
-		target:  targetHandle,
-		channel: session.channel,
-		addr:    addrCopy(target.addr),
-		voice:   target.session.voice,
+		source:   session.handle,
+		target:   targetHandle,
+		channel:  session.channel,
+		delivery: target.session.route,
+		voice:    target.session.voice,
 	}, true
 }
 

@@ -18,9 +18,10 @@ func (client *client) initialLink() (*link, error) {
 		return nil, karma.Format(err, "generate key pair")
 	}
 
+	local := client.t.socket().LocalAddr()
 	client.output.lineWrite(karma.
 		Describe("exchange", client.cfg.peerex).
-		Describe("local_udp", client.t.conn.LocalAddr()).
+		Describe("local_"+local.Network(), local).
 		Format(nil, "connecting to exchange"),
 	)
 
@@ -360,8 +361,7 @@ func (client *client) peerListHandle(
 		return false
 	}
 
-	registrationReply := item.peerex && len(records) == 0
-	client.peerListExchangeActivate(item, now, registrationReply)
+	client.peerListExchangeActivate(item, now, len(records) == 0)
 
 	if !item.peerex {
 		item.responseReceived = true
@@ -411,7 +411,7 @@ func (client *client) peerListPromote(
 func (client *client) peerListExchangeActivate(
 	item *link,
 	now time.Time,
-	registrationReply bool,
+	emptyList bool,
 ) {
 	if !item.peerex {
 		return
@@ -424,6 +424,7 @@ func (client *client) peerListExchangeActivate(
 	item.requestAttempts = 0
 	item.requestNext = time.Time{}
 
+	registrationReply := emptyList || (client.cfg.tcp && !item.responseReceived)
 	if !active || registrationReply {
 		item.registrationNext = time.Time{}
 

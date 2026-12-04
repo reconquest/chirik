@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/reconquest/karma-go"
@@ -28,30 +29,47 @@ func (packet datagram) arrivalTime() time.Time {
 }
 
 type transport struct {
-	conn    *net.UDPConn
-	packets chan datagram
-	errors  chan error
-	stopped chan struct{}
+	conn     *net.UDPConn
+	tcp      net.Conn
+	exchange *net.UDPAddr
+	writeMu  sync.Mutex
+	packets  chan datagram
+	errors   chan error
+	stopped  chan struct{}
 }
 
 func transportStart(conn *net.UDPConn) *transport {
-	transport := &transport{
-		conn:    conn,
-		packets: make(chan datagram, packetQueueSize),
-		errors:  make(chan error, 1),
-		stopped: make(chan struct{}),
-	}
+	transport := newTransport()
+
+	transport.conn = conn
+
 	go transport.readLoop()
 
 	return transport
 }
 
+func newTransport() *transport {
+	return &transport{
+		packets: make(chan datagram, packetQueueSize),
+		errors:  make(chan error, 1),
+		stopped: make(chan struct{}),
+	}
+}
+
+func (transport *transport) socket() net.Conn {
+	if transport.tcp != nil {
+		return transport.tcp
+	}
+
+	return transport.conn
+}
+
 func (transport *transport) close() error {
-	err := transport.conn.Close()
+	err := transport.socket().Close()
 	<-transport.stopped
 
 	if err != nil && !errors.Is(err, net.ErrClosed) {
-		return karma.Format(err, "close UDP transport")
+		return karma.Format(err, "close packet transport")
 	}
 
 	return nil
@@ -65,10 +83,7 @@ func (transport *transport) readLoop() {
 		readCount, addr, err := transport.conn.ReadFromUDP(buffer)
 		if err != nil {
 			if !errors.Is(err, net.ErrClosed) {
-				select {
-				case transport.errors <- karma.Format(err, "read UDP datagram"):
-				default:
-				}
+				transport.reportError(karma.Format(err, "read UDP datagram"))
 			}
 
 			return
@@ -78,15 +93,45 @@ func (transport *transport) readLoop() {
 			continue
 		}
 
-		packet := datagram{
-			data:     append([]byte(nil), buffer[:readCount]...),
-			addr:     addr,
-			received: time.Now(),
-		}
-		select {
-		case transport.packets <- packet:
-		default:
-		}
+		transport.enqueue(addr, append([]byte(nil), buffer[:readCount]...))
+	}
+}
+
+func (transport *transport) enqueue(addr *net.UDPAddr, data []byte) {
+	packet := datagram{addr: addr, data: data, received: time.Now()}
+	select {
+	case transport.packets <- packet:
+	default:
+	}
+}
+
+func (transport *transport) sendPacket(addr *net.UDPAddr, data []byte) error {
+	if transport.tcp == nil {
+		return datagramSend(transport.conn, addr, data)
+	}
+
+	if !udpAddrEqual(addr, transport.exchange) {
+		return errors.New("TCP transport can only send to exchange")
+	}
+
+	transport.writeMu.Lock()
+	defer transport.writeMu.Unlock()
+
+	err := writeTCPPacket(transport.tcp, data)
+	if err != nil {
+		err = karma.Format(err, "write TCP packet")
+		transport.reportError(err)
+
+		_ = transport.tcp.Close()
+	}
+
+	return err
+}
+
+func (transport *transport) reportError(err error) {
+	select {
+	case transport.errors <- err:
+	default:
 	}
 }
 

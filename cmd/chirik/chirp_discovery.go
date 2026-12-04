@@ -51,7 +51,7 @@ func (client *client) discoveryEnsure() *discoveryEngine {
 	}
 
 	client.discovery = &discoveryEngine{
-		conn: client.t.conn,
+		sendPacket: client.t.sendPacket,
 		policy: discoveryPolicy{
 			audio: true,
 			ttl:   proto.PeerTTL,

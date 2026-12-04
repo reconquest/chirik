@@ -75,7 +75,7 @@ func (client *client) relayCandidateAdd(
 	existing := client.relayLink(handle)
 	if existing != nil {
 		if existing.stateActive() && existing.responseReceived {
-			client.relayCandidateProbe(existing, now, delay)
+			client.relayCandidateProbe(existing, now)
 		}
 
 		return false
@@ -105,13 +105,9 @@ func (client *client) relayCandidateAdd(
 	return client.relayCandidateSend(item, now, delay)
 }
 
-func (client *client) relayCandidateProbe(
-	item *link,
-	now time.Time,
-	delay time.Duration,
-) {
+func (client *client) relayCandidateProbe(item *link, now time.Time) {
 	item.responseReceived = false
-	item.responseDeadline = now.Add(delay)
+	item.responseDeadline = now.Add(proto.RelayFallbackDelay)
 	item.probeStarted = now
 	item.requestAttempts = 0
 	item.requestNext = now
@@ -183,7 +179,7 @@ func (client *client) relaySend(target proto.Handle, inner []byte) error {
 		return karma.Format(err, "encrypt relay packet")
 	}
 
-	return datagramSend(client.t.conn, peerex.addr, packet)
+	return client.t.sendPacket(peerex.addr, packet)
 }
 
 func (client *client) activePeerex() *link {
@@ -205,13 +201,17 @@ func (client *client) relayPacketHandle(
 		return false
 	}
 
+	item := client.relayLink(source)
+	if client.cfg.tcp && item == nil {
+		return false
+	}
+
 	if public, ok := proto.KEXParse(inner); ok {
 		client.relayKEXHandle(source, public, now)
 
 		return true
 	}
 
-	item := client.relayLink(source)
 	if item == nil || item.voice == nil {
 		return false
 	}

@@ -24,7 +24,10 @@ func (p discoveryPolicy) peerListType() byte {
 	return proto.Type_PeerList
 }
 
+type packetSender func(*net.UDPAddr, []byte) error
+
 type discoveryRecipient struct {
+	send    packetSender
 	addr    *net.UDPAddr
 	handle  proto.Handle
 	session *sessioncrypto.Session
@@ -39,7 +42,7 @@ type discoveryPacketSent func(
 )
 
 type discoveryEngine struct {
-	conn       *net.UDPConn
+	sendPacket packetSender
 	policy     discoveryPolicy
 	records    func(string, proto.Handle) []proto.PeerRecord
 	recipients func(string) []discoveryRecipient
@@ -69,27 +72,6 @@ func (engine *discoveryEngine) broadcastExcept(
 		}
 
 		err := engine.send(channel, recipient)
-		if err != nil {
-			failures = append(failures, err)
-		}
-	}
-
-	return errors.Join(failures...)
-}
-
-func (engine *discoveryEngine) broadcastRecordsExcept(
-	channel string,
-	exclude discoveryRecipient,
-	records []proto.PeerRecord,
-) error {
-	var failures []error
-
-	for _, recipient := range engine.recipients(channel) {
-		if exclude.session != nil && recipient.session == exclude.session {
-			continue
-		}
-
-		err := engine.sendRecords(channel, recipient, records)
 		if err != nil {
 			failures = append(failures, err)
 		}
@@ -142,6 +124,11 @@ func (engine *discoveryEngine) sendRecords(
 		return context.Format(nil, "encode peer list")
 	}
 
+	send := engine.sendPacket
+	if recipient.send != nil {
+		send = recipient.send
+	}
+
 	for index, payload := range payloads {
 		packet, err := recipient.session.Seal(
 			engine.policy.peerListType(),
@@ -151,7 +138,7 @@ func (engine *discoveryEngine) sendRecords(
 			return context.Format(err, "encrypt peer list")
 		}
 
-		err = datagramSend(engine.conn, recipient.addr, packet)
+		err = send(recipient.addr, packet)
 		if err != nil {
 			return context.Format(err, "send peer list")
 		}

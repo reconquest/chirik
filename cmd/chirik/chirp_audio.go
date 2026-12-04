@@ -211,7 +211,7 @@ func (client *client) voicePacketSend(item *link, packet []byte) error {
 		return nil
 	}
 
-	err := datagramSend(client.t.conn, item.addr, packet)
+	err := client.t.sendPacket(item.addr, packet)
 	if err != nil {
 		return karma.Format(err, "send voice peer packet")
 	}

@@ -48,7 +48,7 @@ Target:
 
   handle         1-255 ASCII letters and digits.
   exchange-host  IPv4 address or DNS name of the exchange.
-  exchange-port  Non-zero UDP port of the exchange.
+  exchange-port  Non-zero port of the exchange.
   channel        Non-empty channel name; quote whitespace for your shell.
 
 Options:`
@@ -56,6 +56,7 @@ Options:`
 const chirpUsageSuffix = `
   --source=<name>  Pulse source name (empty selects the server default).
   --sink=<name>    Pulse sink name (empty selects the server default).
+  --tcp            Use TCP to the exchange and relay all peer traffic.
   --debug          Enable debug packet statistics.
   -h, --help
         Show this help.
@@ -78,6 +79,7 @@ type config struct {
 	peerex     *net.UDPAddr
 	source     string
 	sink       string
+	tcp        bool
 	debug      bool
 }
 
@@ -93,6 +95,7 @@ type cliArguments struct {
 	ValueSource  string `docopt:"--source"`
 	ValueSink    string `docopt:"--sink"`
 	ValueListen  string `docopt:"<listen-address>"`
+	FlagTCP      bool   `docopt:"--tcp"`
 	FlagDebug    bool   `docopt:"--debug"`
 }
 
@@ -163,6 +166,7 @@ func configParse(
 	cfg := config{
 		source: arguments.ValueSource,
 		sink:   arguments.ValueSink,
+		tcp:    arguments.FlagTCP,
 		debug:  arguments.FlagDebug,
 	}
 

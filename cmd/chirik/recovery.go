@@ -13,7 +13,7 @@ import (
 const endpointRefreshInterval = time.Second
 
 func (client *client) endpointRefresh(now time.Time) {
-	if now.Before(client.endpointRefreshNext) {
+	if client.cfg.tcp || now.Before(client.endpointRefreshNext) {
 		return
 	}
 

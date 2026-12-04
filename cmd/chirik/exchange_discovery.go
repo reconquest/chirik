@@ -107,7 +107,9 @@ func (server *exchangeServer) discoveryEnsure() *discoveryEngine {
 	}
 
 	server.discovery = &discoveryEngine{
-		conn: server.conn,
+		sendPacket: func(addr *net.UDPAddr, data []byte) error {
+			return datagramSend(server.conn, addr, data)
+		},
 		policy: discoveryPolicy{
 			audio: false,
 			ttl:   proto.EntryTTL,
@@ -124,6 +126,14 @@ func (server *exchangeServer) discoveryRecords(
 	channel string,
 	exclude proto.Handle,
 ) []proto.PeerRecord {
+	return server.recordsFor(channel, exclude, false)
+}
+
+func (server *exchangeServer) recordsFor(
+	channel string,
+	exclude proto.Handle,
+	relayOnly bool,
+) []proto.PeerRecord {
 	server.mu.Lock()
 	defer server.mu.Unlock()
 
@@ -131,16 +141,31 @@ func (server *exchangeServer) discoveryRecords(
 	records := make([]proto.PeerRecord, 0, endpointRecordsPerPeer*len(entries))
 
 	for _, item := range entries {
-		if item.handle == exclude {
-			continue
+		if item.handle != exclude {
+			records = append(records, server.peerRecords(item, relayOnly)...)
 		}
-
-		records = append(
-			records,
-			server.endpointRecordsFor(item.addr, item.local, item.handle)...)
 	}
 
 	return records
+}
+
+func (server *exchangeServer) peerRecords(
+	item *exchangeEntry,
+	relayOnly bool,
+) []proto.PeerRecord {
+	if relayOnly {
+		if item.session == nil {
+			return nil
+		}
+
+		return []proto.PeerRecord{{Port: 1, Handle: item.handle}}
+	}
+
+	if item.session != nil && item.session.route.tcp != nil {
+		return nil
+	}
+
+	return server.endpointRecordsFor(item.addr, item.local, item.handle)
 }
 
 func (server *exchangeServer) endpointRecordsFor(
@@ -174,28 +199,87 @@ func exchangeEndpointRecords(
 	return records
 }
 
-func (server *exchangeServer) discoveryRecipients(
+func (server *exchangeServer) registeredEntries(
 	channel string,
-) []discoveryRecipient {
+) []*exchangeEntry {
 	server.mu.Lock()
 	defer server.mu.Unlock()
 
 	entries := server.entries[channel]
+	registered := make([]*exchangeEntry, 0, len(entries))
+
+	for _, item := range entries {
+		if item.session != nil && item.session.voice != nil {
+			registered = append(registered, item)
+		}
+	}
+
+	return registered
+}
+
+func (entry *exchangeEntry) recipient() discoveryRecipient {
+	return discoveryRecipient{
+		addr:    entry.addr,
+		handle:  entry.handle,
+		session: entry.session.voice,
+	}
+}
+
+func (server *exchangeServer) discoveryRecipients(
+	channel string,
+) []discoveryRecipient {
+	entries := server.registeredEntries(channel)
 	recipients := make([]discoveryRecipient, 0, len(entries))
 
 	for _, item := range entries {
-		if item.session == nil || item.session.voice == nil {
-			continue
+		if item.session.route.tcp == nil {
+			recipients = append(recipients, item.recipient())
 		}
-
-		recipients = append(recipients, discoveryRecipient{
-			addr:    addrCopy(item.addr),
-			handle:  item.handle,
-			session: item.session.voice,
-		})
 	}
 
 	return recipients
+}
+
+func (server *exchangeServer) announceRegistration(
+	channel string,
+	source *exchangeEntry,
+) {
+	udpRecords := server.peerRecords(source, false)
+	tcpRecords := server.peerRecords(source, true)
+
+	for _, item := range server.registeredEntries(channel) {
+		if item.session == source.session {
+			continue
+		}
+
+		records := udpRecords
+		if item.session.route.tcp != nil {
+			records = tcpRecords
+		}
+
+		if len(records) > 0 {
+			server.sendPeerRecords(channel, item, records)
+		}
+	}
+}
+
+func (server *exchangeServer) sendPeerRecords(
+	channel string,
+	entry *exchangeEntry,
+	records []proto.PeerRecord,
+) {
+	recipient := entry.recipient()
+	if stream := entry.session.route.tcp; stream != nil {
+		stream.mu.Lock()
+		defer stream.mu.Unlock()
+
+		recipient.send = stream.write
+	}
+
+	err := server.discoveryEnsure().sendRecords(channel, recipient, records)
+	if err != nil {
+		server.logger.Print("ERROR ", err)
+	}
 }
 
 func (server *exchangeServer) discoveryPacketSent(

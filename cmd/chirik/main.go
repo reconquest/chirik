@@ -77,7 +77,7 @@ func chirpRun(args []string, stdout, stderr io.Writer) int {
 
 	transport, local, err := chirpTransportStart(&cfg)
 	if err != nil {
-		logger.Print("ERROR ", karma.Format(err, "UDP startup"))
+		logger.Print("ERROR ", karma.Format(err, "transport startup"))
 
 		return 1
 	}
@@ -133,6 +133,10 @@ func chirpAudioOpen(cfg *config) (*audio.Device, error) {
 }
 
 func chirpTransportStart(cfg *config) (*transport, *net.UDPAddr, error) {
+	if cfg.tcp {
+		return dialExchangeTCP(cfg.peerex)
+	}
+
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{})
 	if err != nil {
 		return nil, nil, karma.Format(err, "create UDP socket")
@@ -153,7 +157,7 @@ func chirpTransportStart(cfg *config) (*transport, *net.UDPAddr, error) {
 func chirpTransportClose(transport *transport, logger *log.Logger) {
 	err := transport.close()
 	if err != nil {
-		logger.Print("ERROR ", karma.Format(err, "UDP transport shutdown"))
+		logger.Print("ERROR ", karma.Format(err, "transport shutdown"))
 	}
 }
 

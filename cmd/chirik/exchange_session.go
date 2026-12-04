@@ -20,7 +20,7 @@ type exchangeEntry struct {
 }
 
 type exchangeSession struct {
-	addr             *net.UDPAddr
+	route            exchangeRoute
 	peerPublic       [sessioncrypto.PublicKeyBytes]byte
 	voice            *sessioncrypto.Session
 	seen             time.Time
@@ -31,18 +31,18 @@ type exchangeSession struct {
 }
 
 func (server *exchangeServer) kexHandle(
-	addr *net.UDPAddr,
+	route exchangeRoute,
 	peerPublic [sessioncrypto.PublicKeyBytes]byte,
 	now time.Time,
 ) {
-	key := addr.String()
+	key := route.key
 
 	server.mu.Lock()
 
 	for _, stored := range server.sessions[key] {
 		if stored.peerPublic == peerPublic {
 			server.mu.Unlock()
-			server.kexSend(addr)
+			server.kexSend(route)
 
 			return
 		}
@@ -58,7 +58,7 @@ func (server *exchangeServer) kexHandle(
 	}
 
 	session := &exchangeSession{
-		addr:       addrCopy(addr),
+		route:      route,
 		peerPublic: peerPublic,
 		voice:      voice,
 		seen:       now,
@@ -69,15 +69,20 @@ func (server *exchangeServer) kexHandle(
 	server.sessions[key] = append(server.sessions[key], session)
 	server.mu.Unlock()
 
-	server.kexSend(addr)
+	server.kexSend(route)
 }
 
-func (server *exchangeServer) kexSend(addr *net.UDPAddr) {
-	err := datagramSend(server.conn, addr, proto.KEX(server.pair.Public()))
+func (server *exchangeServer) kexSend(route exchangeRoute) {
+	if stream := route.tcp; stream != nil {
+		stream.mu.Lock()
+		defer stream.mu.Unlock()
+	}
+
+	err := route.write(server.conn, proto.KEX(server.pair.Public()))
 	if err != nil {
 		server.logger.Print("ERROR ", karma.
 			Describe("type", "KEX").
-			Describe("to_addr", addr).
+			Describe("to_addr", route.addr).
 			Format(err, "send packet"),
 		)
 
@@ -86,13 +91,13 @@ func (server *exchangeServer) kexSend(addr *net.UDPAddr) {
 
 	server.logger.Print("INFO ", karma.
 		Describe("type", "KEX").
-		Describe("to_addr", addr).
+		Describe("to_addr", route.addr).
 		Format(nil, "packet sent"),
 	)
 }
 
 func (server *exchangeServer) encryptedHandle(
-	addr *net.UDPAddr,
+	route exchangeRoute,
 	packet []byte,
 	now time.Time,
 ) {
@@ -100,7 +105,7 @@ func (server *exchangeServer) encryptedHandle(
 
 	sessions := append(
 		[]*exchangeSession(nil),
-		server.sessions[addr.String()]...)
+		server.sessions[route.key]...)
 	server.mu.Unlock()
 
 	for _, session := range sessions {
@@ -116,13 +121,13 @@ func (server *exchangeServer) encryptedHandle(
 				return
 			}
 
-			if _, valid := proto.PeerRecordFrom(addr, handle); !valid {
+			if _, valid := proto.PeerRecordFrom(route.addr, handle); !valid {
 				return
 			}
 
 			server.registrationHandle(
 				session,
-				addr,
+				route.addr,
 				local,
 				handle,
 				channel,
@@ -130,7 +135,9 @@ func (server *exchangeServer) encryptedHandle(
 			)
 
 		case proto.Type_PeerListAudio:
-			server.peerListHandle(session, payload, now)
+			if route.tcp == nil {
+				server.peerListHandle(session, payload, now)
+			}
 
 		case proto.Type_Relay:
 			server.relayHandle(session, payload, now)
@@ -151,98 +158,68 @@ func (server *exchangeServer) registrationHandle(
 	channel string,
 	now time.Time,
 ) {
-	reannounce := session.registered &&
-		now.Sub(session.registrationSeen) >= proto.ResponseTimeout
-
-	changed, registered := server.registrationUpdate(
-		session,
-		addr,
-		local,
-		handle,
-		channel,
-		now,
-	)
-	if !registered {
-		return
-	}
-
-	peers := exchangeRecordsLog(server.discoveryRecords(channel, ""))
-
-	server.logger.Print("INFO ", karma.
-		Describe("channel", channel).
-		Describe("handle", handle).
-		Describe("address", addr).
-		Describe("peers", peers).
-		Format(nil, "peer registered"),
-	)
-
-	discovery := server.discoveryEnsure()
-	recipient := discoveryRecipient{
-		addr:    addrCopy(addr),
-		handle:  handle,
-		session: session.voice,
-	}
-
-	err := discovery.sendRecords(
-		channel, recipient, server.discoveryRecords(channel, handle),
-	)
-	if err != nil {
-		server.logger.Print("ERROR ", err)
-	}
-
-	if changed || reannounce {
-		broadcastErr := discovery.broadcastRecordsExcept(
-			channel,
-			recipient,
-			server.endpointRecordsFor(addr, local, handle),
-		)
-		if broadcastErr != nil {
-			server.logger.Print(
-				"ERROR ",
-				karma.Format(broadcastErr, "broadcast peer list"),
-			)
-		}
-	}
-}
-
-func (server *exchangeServer) registrationUpdate(
-	session *exchangeSession,
-	addr *net.UDPAddr,
-	local *net.UDPAddr,
-	handle proto.Handle,
-	channel string,
-	now time.Time,
-) (bool, bool) {
-	server.mu.Lock()
-	defer server.mu.Unlock()
-
-	if !server.sessionContains(session) {
-		return false, false
-	}
-
-	server.registrationMove(session, handle, channel)
-
-	entries := server.registrationEntries(channel)
-	previous := entries[handle]
-	changed := registrationChanged(previous, session, addr, local)
-	server.registrationReplacePrevious(channel, handle, previous, session)
-
-	server.entries[channel] = entries
-
-	entries[handle] = &exchangeEntry{
+	entry := &exchangeEntry{
 		addr:    addrCopy(addr),
 		local:   addrCopy(local),
 		handle:  handle,
 		session: session,
 		seen:    now,
 	}
+
+	announce, registered := server.registrationUpdate(channel, entry)
+	if !registered {
+		return
+	}
+
+	records := server.recordsFor(channel, handle, session.route.tcp != nil)
+	server.logger.Print("INFO ", karma.
+		Describe("channel", channel).
+		Describe("handle", handle).
+		Describe("address", addr).
+		Describe("peers", exchangeRecordsLog(records)).
+		Format(nil, "peer registered"),
+	)
+
+	server.sendPeerRecords(channel, entry, records)
+
+	if announce {
+		server.announceRegistration(channel, entry)
+	}
+}
+
+func (server *exchangeServer) registrationUpdate(
+	channel string,
+	entry *exchangeEntry,
+) (bool, bool) {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+
+	session := entry.session
+	if !server.sessionContains(session) {
+		return false, false
+	}
+
+	handle := entry.handle
+	now := entry.seen
+	reannounce := session.registered &&
+		now.Sub(session.registrationSeen) >= proto.ResponseTimeout
+	server.registrationMove(session, handle, channel)
+
+	entries := server.registrationEntries(channel)
+	previous := entries[handle]
+	changed := registrationChanged(previous, session, entry.addr, entry.local)
+	server.registrationReplacePrevious(channel, handle, previous, session)
+
+	server.entries[channel] = entries
+
+	entries[handle] = entry
 	session.registered = true
 	session.handle = handle
 	session.channel = channel
 	session.seen = now
 	session.registrationSeen = now
 
-	return changed, true
+	return changed || reannounce, true
 }
 
 func (server *exchangeServer) registrationMove(
@@ -307,11 +284,11 @@ func (server *exchangeServer) registrationReplacePrevious(
 }
 
 func (server *exchangeServer) sessionContains(session *exchangeSession) bool {
-	return slices.Contains(server.sessions[session.addr.String()], session)
+	return slices.Contains(server.sessions[session.route.key], session)
 }
 
 func (server *exchangeServer) sessionRemove(session *exchangeSession) {
-	key := session.addr.String()
+	key := session.route.key
 	stored := server.sessions[key]
 
 	for index, candidate := range stored {

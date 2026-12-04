@@ -195,9 +195,11 @@ func (client *client) commandHandle(command byte, logger *log.Logger) bool {
 }
 
 func (client *client) tick(now time.Time) error {
-	err := client.transportError()
-	if err != nil {
+	select {
+	case err := <-client.t.errors:
 		return err
+
+	default:
 	}
 
 	client.endpointRefresh(now)
@@ -212,16 +214,6 @@ func (client *client) tick(now time.Time) error {
 	}
 
 	return nil
-}
-
-func (client *client) transportError() error {
-	select {
-	case err := <-client.t.errors:
-		return karma.Format(err, "read UDP socket")
-
-	default:
-		return nil
-	}
 }
 
 func (client *client) linkTick(item *link, now time.Time) error {
@@ -354,7 +346,7 @@ func (client *client) peerexActiveTick(item *link, now time.Time) error {
 }
 
 func (client *client) linkTickError(item *link, err error) error {
-	if item.bootstrap && !client.ready {
+	if item.bootstrap && (!client.ready || client.cfg.tcp) {
 		return err
 	}
 

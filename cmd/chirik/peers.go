@@ -63,7 +63,19 @@ func (client *client) peerRecords(exclude proto.Handle) []proto.PeerRecord {
 
 func (client *client) candidateAdd(
 	record proto.PeerRecord,
-	allowReplacement bool,
+	fromExchange bool,
+	now time.Time,
+) bool {
+	if client.cfg.tcp {
+		return fromExchange && client.relayCandidateAdd(record.Handle, now, 0)
+	}
+
+	return client.udpCandidateAdd(record, fromExchange, now)
+}
+
+func (client *client) udpCandidateAdd(
+	record proto.PeerRecord,
+	fromExchange bool,
 	now time.Time,
 ) bool {
 	if record.Handle == client.cfg.handle {
@@ -72,10 +84,10 @@ func (client *client) candidateAdd(
 
 	tracked, directExists := client.candidatePresence(record)
 	if directExists {
-		return client.existingDirectRelayAdd(record, allowReplacement, now)
+		return client.existingDirectRelayAdd(record, fromExchange, now)
 	}
 
-	if tracked && !allowReplacement {
+	if tracked && !fromExchange {
 		return false
 	}
 
@@ -88,7 +100,7 @@ func (client *client) candidateAdd(
 	directAdded := client.directCandidateAdd(record, now)
 	relayAdded := false
 
-	if allowReplacement {
+	if fromExchange {
 		relayAdded = client.relayCandidateAdd(
 			record.Handle,
 			now,
@@ -101,10 +113,10 @@ func (client *client) candidateAdd(
 
 func (client *client) existingDirectRelayAdd(
 	record proto.PeerRecord,
-	allowReplacement bool,
+	fromExchange bool,
 	now time.Time,
 ) bool {
-	if !allowReplacement {
+	if !fromExchange {
 		return false
 	}
 
@@ -407,7 +419,7 @@ func (client *client) peerHandleTracked(handle proto.Handle) bool {
 }
 
 func (client *client) linkFail(item *link, err error) {
-	bootstrap := item.bootstrap && !client.ready
+	bootstrap := item.bootstrap && (!client.ready || client.cfg.tcp)
 	client.linkRemove(item, err.Error())
 
 	if bootstrap {
@@ -426,8 +438,7 @@ func (client *client) linkKEXSend(item *link, now time.Time) error {
 
 		err = client.relaySend(target, proto.KEX(item.pair.Public()))
 	} else {
-		err = datagramSend(
-			client.t.conn,
+		err = client.t.sendPacket(
 			item.addr,
 			proto.KEX(item.pair.Public()),
 		)
@@ -458,7 +469,7 @@ func (client *client) linkRequestSend(item *link, now time.Time) error {
 
 		err = client.relaySend(target, packet)
 	} else {
-		err = datagramSend(client.t.conn, item.addr, packet)
+		err = client.t.sendPacket(item.addr, packet)
 	}
 
 	if err != nil {
@@ -485,7 +496,7 @@ func (client *client) peerexRegistrationSend(
 		return err
 	}
 
-	err = datagramSend(client.t.conn, item.addr, packet)
+	err = client.t.sendPacket(item.addr, packet)
 	if err != nil {
 		return karma.Format(err, "send exchange registration")
 	}
