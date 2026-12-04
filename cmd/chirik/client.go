@@ -81,14 +81,24 @@ func (client *client) run() error {
 
 func (client *client) runLoop(ticks, bitrates <-chan time.Time) error {
 	sampledAt := time.Now()
+	playoutTimer := time.NewTimer(time.Hour)
+
+	defer playoutTimer.Stop()
 
 	for {
+		client.audioPlayout(time.Now())
+
 		err := client.output.writeError()
 		if err != nil {
 			return err
 		}
 
-		stopped, err := client.runEvent(ticks, bitrates, &sampledAt)
+		deadline, active := client.audioPlayoutDeadline()
+		playouts := audioTimerChannel(playoutTimer, deadline, active)
+		stopped, err := client.runEvent(
+			ticks, bitrates, playouts, &sampledAt,
+		)
+
 		if stopped || err != nil {
 			return err
 		}
@@ -97,17 +107,10 @@ func (client *client) runLoop(ticks, bitrates <-chan time.Time) error {
 
 func (client *client) runEvent(
 	ticks, bitrates <-chan time.Time,
+	playouts <-chan time.Time,
 	sampledAt *time.Time,
 ) (bool, error) {
-	var (
-		cues    chan<- peerCue
-		nextCue peerCue
-	)
-
-	if len(client.pendingCues) > 0 {
-		cues = client.cues
-		nextCue = client.pendingCues[0]
-	}
+	cues, nextCue := client.pendingCue()
 
 	select {
 	case cues <- nextCue:
@@ -131,6 +134,9 @@ func (client *client) runEvent(
 	case now := <-ticks:
 		return false, client.tick(now)
 
+	case <-playouts:
+		return false, nil
+
 	case now := <-bitrates:
 		client.voiceBroadcast(proto.Type_MuteState, client.mutePayload())
 		client.output.bitrateWrite(
@@ -144,6 +150,14 @@ func (client *client) runEvent(
 	}
 
 	return false, nil
+}
+
+func (client *client) pendingCue() (chan<- peerCue, peerCue) {
+	if len(client.pendingCues) == 0 {
+		return nil, 0
+	}
+
+	return client.cues, client.pendingCues[0]
 }
 
 func (client *client) statsLog(logger *log.Logger) {
@@ -386,9 +400,7 @@ func (client *client) close() {
 
 	for _, links := range client.links {
 		for _, item := range links {
-			if item.playback != nil {
-				item.playback.Close()
-			}
+			linkPlaybackClose(item)
 		}
 	}
 

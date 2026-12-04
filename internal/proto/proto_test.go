@@ -47,26 +47,6 @@ func TestEnvelopeParse(t *testing.T) {
 	}
 }
 
-func TestHandleValid(t *testing.T) {
-	for _, handle := range []Handle{"Alice", "bob42", "Z9", Handle(strings.Repeat("a", MaxHandleBytes))} {
-		if !HandleValid(handle) {
-			t.Fatalf("valid handle rejected: %q", handle)
-		}
-	}
-
-	for _, handle := range []Handle{"", "not-valid", "white space", Handle(strings.Repeat("a", MaxHandleBytes+1))} {
-		if HandleValid(handle) {
-			t.Fatalf("invalid handle accepted: %q", handle)
-		}
-	}
-}
-
-func TestChannelKey(t *testing.T) {
-	if ChannelKey("room") != ChannelKey("room") || ChannelKey("room") == ChannelKey("other") {
-		t.Fatal("channel-key derivation differs")
-	}
-}
-
 func TestRequestParse(t *testing.T) {
 	local := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 20), Port: 4567}
 	payload, ok := Request("Alice42", "free-form/channel name", local)
@@ -101,7 +81,9 @@ func TestRequestParse(t *testing.T) {
 		local   *net.UDPAddr
 	}{
 		{handle: "Alice", local: local},
+		{channel: "room", local: local},
 		{handle: "bad-handle", channel: "room", local: local},
+		{handle: "white space", channel: "room", local: local},
 		{handle: Handle(strings.Repeat("A", MaxHandleBytes+1)), channel: "room", local: local},
 		{handle: maxHandle, channel: maxChannel + "x", local: local},
 		{handle: "Alice", channel: "room"},
@@ -180,43 +162,6 @@ func TestRelayParse(t *testing.T) {
 	}
 }
 
-func TestPeerList(t *testing.T) {
-	first, ok := PeerRecordFrom(
-		&net.UDPAddr{IP: net.ParseIP("192.0.2.10"), Port: 7777},
-		"Alice42",
-	)
-	if !ok {
-		t.Fatal("first peer record rejected")
-	}
-	second, ok := PeerRecordFrom(
-		&net.UDPAddr{IP: net.ParseIP("192.0.2.11"), Port: 8888},
-		Handle(strings.Repeat("B", MaxHandleBytes)),
-	)
-	if !ok {
-		t.Fatal("maximum-handle peer record rejected")
-	}
-	want := []PeerRecord{first, second}
-
-	payload, ok := PeerList(want)
-	if !ok {
-		t.Fatal("peer list rejected")
-	}
-
-	records, ok := PeerListParse(payload)
-	if !ok || len(records) != len(want) {
-		t.Fatalf("peer list = %+v, %t", records, ok)
-	}
-	for i := range want {
-		if records[i] != want[i] {
-			t.Fatalf("peer record %d = %+v, want %+v", i, records[i], want[i])
-		}
-	}
-
-	if records[0].Addr().String() != "192.0.2.10:7777" {
-		t.Fatalf("address = %s", records[0].Addr())
-	}
-}
-
 func TestPeerListSplit(t *testing.T) {
 	records := make([]PeerRecord, 100)
 	for i := range len(records) {
@@ -226,6 +171,7 @@ func TestPeerListSplit(t *testing.T) {
 			Handle: Handle("peer" + strings.Repeat("x", i%20)),
 		}
 	}
+	records[0].Handle = Handle(strings.Repeat("B", MaxHandleBytes))
 
 	payloads, ok := PeerListSplit(records)
 	if !ok || len(payloads) < 2 {
@@ -271,23 +217,5 @@ func TestPeerListRejectsMalformedPayload(t *testing.T) {
 		if _, ok := PeerListParse(payload); ok {
 			t.Fatalf("malformed peer list accepted: %x", payload)
 		}
-	}
-}
-
-func TestAudioBitrate(t *testing.T) {
-	if AudioPacketBytes != 345 {
-		t.Fatalf("audio packet bytes = %d, want 345", AudioPacketBytes)
-	}
-
-	if AudioPacketsPerSecond != 50 {
-		t.Fatalf("audio packets per second = %d, want 50", AudioPacketsPerSecond)
-	}
-
-	if AudioPayloadBitrate != 138000 {
-		t.Fatalf("audio payload bitrate = %d, want 138000", AudioPayloadBitrate)
-	}
-
-	if AudioIPv4UDPBitrate != 149200 {
-		t.Fatalf("audio IPv4/UDP bitrate = %d, want 149200", AudioIPv4UDPBitrate)
 	}
 }

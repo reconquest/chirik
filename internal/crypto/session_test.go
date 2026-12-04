@@ -3,7 +3,6 @@ package crypto
 import (
 	"bytes"
 	"errors"
-	"net"
 	"testing"
 
 	"chirik/internal/proto"
@@ -85,81 +84,79 @@ func TestSessionSealOpen(t *testing.T) {
 	if !bytes.Equal(opened, plaintext) {
 		t.Fatal("plaintext differs")
 	}
+}
 
-	if _, _, _, err := sessionB.Open(packet); !errors.Is(err, ErrReplay) {
-		t.Fatalf("duplicate error = %v", err)
+func TestSessionReordering(t *testing.T) {
+	sender, receiver := sessionPair(t)
+	for _, kind := range []byte{proto.Type_Audio, proto.Type_Relay, proto.Type_Request, proto.Type_PeerList, proto.Type_PeerListAudio, proto.Type_MuteState} {
+		packets := sealPackets(t, sender, kind, 3)
+		gotKind, seq, _, err := receiver.Open(packets[1])
+		if err != nil || gotKind != kind || seq != 1 {
+			t.Fatalf("first packet for type %#x = %#x/%d, %v", kind, gotKind, seq, err)
+		}
+		checkOpen(t, receiver, packets[3], nil)
+		if kind == proto.Type_Audio || kind == proto.Type_Relay {
+			checkOpen(t, receiver, packets[2], nil)
+		}
+		checkOpen(t, receiver, packets[2], ErrReplay)
+		checkOpen(t, receiver, packets[1], ErrReplay)
+		checkOpen(t, receiver, packets[3], ErrReplay)
 	}
 }
 
-func TestSessionAcceptsGapDropsReordering(t *testing.T) {
-	sessionA, sessionB := sessionPair(t)
-	first, err := sessionA.Seal(proto.Type_Audio, make([]byte, proto.PlainFrame))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	second, err := sessionA.Seal(proto.Type_Audio, make([]byte, proto.PlainFrame))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	third, err := sessionA.Seal(proto.Type_Audio, make([]byte, proto.PlainFrame))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if _, _, _, err := sessionB.Open(first); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, seq, _, err := sessionB.Open(third); err != nil || seq != 3 {
-		t.Fatalf("gap packet = %d, %v", seq, err)
-	}
-
-	if _, _, _, err := sessionB.Open(second); !errors.Is(err, ErrReplay) {
-		t.Fatalf("reordered error = %v", err)
-	}
-}
-
-func TestSessionCountersArePerType(t *testing.T) {
-	sessionA, sessionB := sessionPair(t)
-	requestPayload, _ := proto.Request(
-		"Alice",
-		"room",
-		&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 7777},
-	)
-	request, err := sessionA.Seal(proto.Type_Request, requestPayload)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	audio, err := sessionA.Seal(proto.Type_Audio, make([]byte, proto.PlainFrame))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	for _, packet := range [][]byte{request, audio} {
-		_, seq, _, err := sessionB.Open(packet)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if seq != 1 {
-			t.Fatalf("sequence = %d, want 1", seq)
-		}
+func TestSessionReplayWindowEdges(t *testing.T) {
+	sender, receiver := sessionPair(t)
+	for _, kind := range []byte{proto.Type_Audio, proto.Type_Relay} {
+		packets := sealPackets(t, sender, kind, 194)
+		checkOpen(t, receiver, packets[1], nil)
+		checkOpen(t, receiver, packets[65], nil)
+		checkOpen(t, receiver, packets[2], nil)
+		checkOpen(t, receiver, packets[2], ErrReplay)
+		checkOpen(t, receiver, packets[194], nil)
+		checkOpen(t, receiver, packets[130], ErrReplay)
+		checkOpen(t, receiver, packets[131], nil)
+		checkOpen(t, receiver, packets[65], ErrReplay)
 	}
 }
 
 func TestSessionTampering(t *testing.T) {
-	sessionA, sessionB := sessionPair(t)
-	packet, err := sessionA.Seal(proto.Type_Audio, make([]byte, proto.PlainFrame))
-	if err != nil {
-		t.Fatal(err)
+	sender, receiver := sessionPair(t)
+	for _, kind := range []byte{proto.Type_Audio, proto.Type_Relay} {
+		packets := sealPackets(t, sender, kind, 70)
+		checkOpen(t, receiver, packets[3], nil)
+		for _, seq := range []int{70, 2} {
+			damaged := bytes.Clone(packets[seq])
+			damaged[len(damaged)-1] ^= 1
+			if _, _, _, err := receiver.Open(damaged); err == nil || errors.Is(err, ErrReplay) {
+				t.Fatalf("tampered %#x/%d: want authentication failure, got %v", kind, seq, err)
+			}
+		}
+		checkOpen(t, receiver, packets[2], nil)
+		checkOpen(t, receiver, packets[3], ErrReplay)
+		checkOpen(t, receiver, packets[70], nil)
 	}
+}
 
-	packet[len(packet)-1] ^= 1
-	if _, _, _, err := sessionB.Open(packet); err == nil {
-		t.Fatal("tampered packet authenticated")
+func sealPackets(t *testing.T, sender *Session, kind byte, count int) [][]byte {
+	t.Helper()
+
+	packets := make([][]byte, count+1)
+	for seq := 1; seq <= count; seq++ {
+		packet, err := sender.Seal(kind, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		packets[seq] = packet
+	}
+	return packets
+}
+
+func checkOpen(t *testing.T, receiver *Session, packet []byte, want error) {
+	t.Helper()
+
+	kind, seq, _, err := receiver.Open(packet)
+	if !errors.Is(err, want) {
+		t.Fatalf("open %#x/%d: got %v, want %v", kind, seq, err, want)
 	}
 }
 

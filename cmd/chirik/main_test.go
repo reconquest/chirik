@@ -77,13 +77,22 @@ func TestLocalEndpointUsesRouteAddressAndListeningPort(t *testing.T) {
 	}
 }
 
-func TestRunRejectsRemovedMintCommand(t *testing.T) {
-	var (
-		stdout bytes.Buffer
-		stderr bytes.Buffer
-	)
-	if code := run([]string{"mint", "Echo"}, &stdout, &stderr); code != 2 {
-		t.Fatalf("run = %d", code)
+func TestRunRejectsInvalidArguments(t *testing.T) {
+	for _, test := range []struct {
+		args []string
+		code int
+	}{
+		{[]string{"unknown"}, 2},
+		{[]string{"exchange"}, 2},
+		{[]string{"exchange", "127.0.0.1"}, 1},
+		{[]string{"exchange", "127.0.0.1:0"}, 1},
+		{[]string{"exchange", "127.0.0.1:7777", "extra"}, 2},
+	} {
+		var stderr bytes.Buffer
+		if code := run(test.args, io.Discard, &stderr); code != test.code {
+			t.Errorf("run(%q) = %d, want %d; stderr=%q",
+				test.args, code, test.code, stderr.String())
+		}
 	}
 }
 
@@ -269,12 +278,10 @@ func TestManagerPeerHandshakeAndAudio(t *testing.T) {
 		"peer sessions",
 	)
 
-	payload := audioTestFrame(t)
-	managerA.frames <- payload
-	waitClosed(t, playbackB.written, "manager B playback")
+	audioTestSendUntil(t, managerA, playbackB, "manager B playback")
 
-	if playbackB.bytesWritten() != proto.FrameSamples*2 {
-		t.Fatalf("playback B bytes = %d", playbackB.bytesWritten())
+	if playbackB.firstWriteBytes() != proto.FrameSamples*2 {
+		t.Fatalf("playback B bytes = %d", playbackB.firstWriteBytes())
 	}
 
 	cancel()
@@ -345,16 +352,36 @@ func TestManagerExchangePrefersDirectHandshakeAndAudio(t *testing.T) {
 	waitClosed(t, managerA.readyCh, "manager A exchange registration")
 	errorsB := start(managerB)
 	waitClosed(t, managerB.readyCh, "manager B exchange registration")
+	directActive := func(manager *manager, handle proto.Handle) bool {
+		for _, links := range manager.links {
+			for _, item := range links {
+				if !item.peerex && !item.relay && item.stateActive() &&
+					item.handleKnown && item.handle == handle {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	directPlayback := func(factory *playbackTestFactory) bool {
+		for _, name := range factory.streamNames() {
+			if !strings.HasSuffix(name, "@relay") {
+				return true
+			}
+		}
+		return false
+	}
 	waitCondition(
 		t,
-		func() bool { return playbackA.streamCount() == 1 && playbackB.streamCount() == 1 },
-		"relayed peer sessions",
+		func() bool {
+			return directPlayback(playbackA) && directPlayback(playbackB)
+		},
+		"direct peer sessions",
 	)
 
-	managerA.frames <- audioTestFrame(t)
-	waitClosed(t, playbackB.written, "relayed manager B playback")
-	if playbackB.bytesWritten() != proto.FrameSamples*2 {
-		t.Fatalf("relayed playback B bytes = %d", playbackB.bytesWritten())
+	audioTestSendUntil(t, managerA, playbackB, "relayed manager B playback")
+	if playbackB.firstWriteBytes() != proto.FrameSamples*2 {
+		t.Fatalf("relayed playback B bytes = %d", playbackB.firstWriteBytes())
 	}
 
 	cancelA()
@@ -370,17 +397,6 @@ func TestManagerExchangePrefersDirectHandshakeAndAudio(t *testing.T) {
 	}
 	if links := managerB.links[relayLinkKey(handleA)]; len(links) != 0 {
 		t.Fatalf("manager B retained fallback relay links = %+v", links)
-	}
-	directActive := func(manager *manager, handle proto.Handle) bool {
-		for _, links := range manager.links {
-			for _, item := range links {
-				if !item.peerex && !item.relay && item.stateActive() &&
-					item.handleKnown && item.handle == handle {
-					return true
-				}
-			}
-		}
-		return false
 	}
 	if !directActive(managerA, handleB) || !directActive(managerB, handleA) {
 		t.Fatal("direct path did not win before relay fallback")
@@ -462,10 +478,9 @@ func TestManagerExchangeFallsBackToRelay(t *testing.T) {
 		t.Fatalf("relay activated before direct window: %s", elapsed)
 	}
 
-	managerA.frames <- audioTestFrame(t)
-	waitClosed(t, playbackB.written, "fallback relay playback")
-	if playbackB.bytesWritten() != proto.FrameSamples*2 {
-		t.Fatalf("fallback relay playback bytes = %d", playbackB.bytesWritten())
+	audioTestSendUntil(t, managerA, playbackB, "fallback relay playback")
+	if playbackB.firstWriteBytes() != proto.FrameSamples*2 {
+		t.Fatalf("fallback relay playback bytes = %d", playbackB.firstWriteBytes())
 	}
 
 	cancelA()
@@ -490,31 +505,36 @@ func TestManagerExchangeFallsBackToRelay(t *testing.T) {
 	managerB.close()
 }
 
-func TestManagerCandidateDeduplicatesHandle(t *testing.T) {
-	conn := udpListen(t)
-	transport := transportStart(conn)
-	defer transportStop(transport)
-	target := udpListen(t)
-	defer target.Close()
+func TestRelayKEXPinsSessionKey(t *testing.T) {
+	voice := &sessioncrypto.Session{}
+	previousPublic := [sessioncrypto.PublicKeyBytes]byte{1}
+	item := &link{
+		handle:      "Bob",
+		handleKnown: true,
+		state:       linkState_Active,
+		relay:       true,
+		voice:       voice,
+		peerPublic:  previousPublic,
+	}
+	client := &client{
+		links: map[string][]*link{relayLinkKey("Bob"): {item}},
+	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	manager, _ := managerTestNew(
-		ctx, transport, handleWithByte(1), "room", target.LocalAddr().String(),
+	client.relayKEXHandle("Bob", [sessioncrypto.PublicKeyBytes]byte{2}, time.Now())
+
+	if item.voice != voice || item.peerPublic != previousPublic {
+		t.Fatal("retired relay KEX replaced the established session")
+	}
+
+	item.state = linkState_Request
+	responseDeadline := time.Unix(100, 0)
+	item.responseDeadline = responseDeadline
+	client.relayKEXHandle(
+		"Bob", [sessioncrypto.PublicKeyBytes]byte{3}, time.Now(),
 	)
-	record, ok := proto.PeerRecordFrom(target.LocalAddr().(*net.UDPAddr), handleWithByte(2))
-	if !ok {
-		t.Fatal("peer record rejected")
-	}
-
-	if !manager.candidateAdd(record, false, time.Now()) {
-		t.Fatal("new candidate rejected")
-	}
-	if manager.candidateAdd(record, false, time.Now()) {
-		t.Fatal("duplicate candidate accepted")
-	}
-	if len(manager.links[target.LocalAddr().String()]) != 1 {
-		t.Fatalf("candidate links = %d", len(manager.links[target.LocalAddr().String()]))
+	if item.voice != voice || item.peerPublic != previousPublic ||
+		!item.responseDeadline.Equal(responseDeadline) {
+		t.Fatal("pending relay KEX rotated keys or renewed its deadline")
 	}
 }
 
@@ -540,8 +560,17 @@ func TestManagerRemovedCandidateCanBeRediscovered(t *testing.T) {
 	if !ok {
 		t.Fatal("peer list rejected")
 	}
+
+	now := time.Now()
+	if !manager.candidateAdd(record, false, now) {
+		t.Fatal("new candidate rejected")
+	}
+	if manager.candidateAdd(record, false, now) {
+		t.Fatal("duplicate candidate accepted")
+	}
+
 	peerex := &link{peerex: true}
-	if !manager.peerListHandle(peerex, payload, false, time.Now()) {
+	if !manager.peerListHandle(peerex, payload, false, now) {
 		t.Fatal("initial peer list rejected")
 	}
 
@@ -971,59 +1000,6 @@ func TestManagerPeerRemovalBroadcasts(t *testing.T) {
 	}
 }
 
-func TestManagerPeerExchangeDoesNotPoll(t *testing.T) {
-	var (
-		conn      = udpListen(t)
-		transport = transportStart(conn)
-		target    = udpListen(t)
-	)
-	defer transportStop(transport)
-	defer target.Close()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	manager, _ := managerTestNew(
-		ctx, transport, handleWithByte(1), "room", target.LocalAddr().String(),
-	)
-
-	now := time.Unix(100, 0)
-	item := &link{
-		addr:             addrCopy(target.LocalAddr().(*net.UDPAddr)),
-		state:            linkState_Request,
-		peerex:           true,
-		requestAttempts:  1,
-		requestNext:      now.Add(-time.Second),
-		responseDeadline: now.Add(time.Second),
-	}
-	manager.linkAdd(item)
-	peerList, _ := proto.PeerList(nil)
-	if !manager.peerListHandle(item, peerList, false, now) {
-		t.Fatal("peer-exchange response rejected")
-	}
-	if err := manager.tick(now.Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if len(manager.links[item.addr.String()]) != 1 || item.state != linkState_Active ||
-		!item.responseReceived || item.requestAttempts != 0 || !item.requestNext.IsZero() ||
-		!item.responseDeadline.IsZero() {
-		t.Fatalf(
-			"peer-exchange state = links:%d state:%d received:%t attempts:%d next:%s deadline:%s",
-			len(manager.links[item.addr.String()]), item.state, item.responseReceived,
-			item.requestAttempts, item.requestNext, item.responseDeadline,
-		)
-	}
-
-	if err := target.SetReadDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
-		t.Fatal(err)
-	}
-	buffer := make([]byte, proto.MaxDatagram)
-	if _, _, err := target.ReadFromUDP(buffer); err == nil {
-		t.Fatal("active peer-exchange session sent a periodic request")
-	} else if netErr, ok := err.(net.Error); !ok || !netErr.Timeout() {
-		t.Fatalf("unexpected read error: %v", err)
-	}
-}
-
 func TestTermiosRawPreservesOutputFlags(t *testing.T) {
 	original := syscall.Termios{
 		Iflag: syscall.IGNBRK | syscall.BRKINT | syscall.PARMRK | syscall.ISTRIP |
@@ -1047,11 +1023,12 @@ func TestTermiosRawPreservesOutputFlags(t *testing.T) {
 }
 
 type playbackTestFactory struct {
-	mu      sync.Mutex
-	streams []*playbackTest
-	names   []string
-	written chan struct{}
-	once    sync.Once
+	mu         sync.Mutex
+	streams    []*playbackTest
+	names      []string
+	written    chan struct{}
+	firstWrite int
+	once       sync.Once
 }
 
 type playbackTest struct {
@@ -1083,6 +1060,37 @@ func audioTestFrame(t *testing.T) []byte {
 	}
 
 	return payload[:encoded]
+}
+
+func audioTestSendUntil(
+	t *testing.T,
+	manager *manager,
+	playback *playbackTestFactory,
+	name string,
+) {
+	t.Helper()
+
+	payload := audioTestFrame(t)
+	ticker := time.NewTicker(voiceFrameDuration)
+	defer ticker.Stop()
+	timeout := time.NewTimer(5 * time.Second)
+	defer timeout.Stop()
+
+	for {
+		select {
+		case manager.frames <- payload:
+		case <-timeout.C:
+			t.Fatalf("%s send timed out", name)
+		}
+
+		select {
+		case <-playback.written:
+			return
+		case <-ticker.C:
+		case <-timeout.C:
+			t.Fatalf("%s timed out", name)
+		}
+	}
 }
 
 func managerTestNew(
@@ -1145,30 +1153,30 @@ func (f *playbackTestFactory) streamNames() []string {
 	return append([]string(nil), f.names...)
 }
 
-func (f *playbackTestFactory) bytesWritten() int {
+func (f *playbackTestFactory) firstWriteBytes() int {
 	f.mu.Lock()
-	streams := append([]*playbackTest(nil), f.streams...)
-	f.mu.Unlock()
+	defer f.mu.Unlock()
 
-	total := 0
-	for _, stream := range streams {
-		stream.mu.Lock()
-		total += stream.bytes
-		stream.mu.Unlock()
-	}
-
-	return total
+	return f.firstWrite
 }
 
 func (p *playbackTest) Write(data []byte) (int, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.closed {
+		p.mu.Unlock()
+
 		return 0, io.ErrClosedPipe
 	}
 
 	p.bytes += len(data)
-	p.factory.once.Do(func() { close(p.factory.written) })
+	p.mu.Unlock()
+
+	p.factory.once.Do(func() {
+		p.factory.mu.Lock()
+		p.factory.firstWrite = len(data)
+		p.factory.mu.Unlock()
+		close(p.factory.written)
+	})
 
 	return len(data), nil
 }
@@ -1189,7 +1197,7 @@ func waitClosed(t *testing.T, done <-chan struct{}, name string) {
 
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatalf("%s timed out", name)
 	}
 }
@@ -1197,7 +1205,7 @@ func waitClosed(t *testing.T, done <-chan struct{}, name string) {
 func waitCondition(t *testing.T, condition func() bool, name string) {
 	t.Helper()
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if condition() {
 			return

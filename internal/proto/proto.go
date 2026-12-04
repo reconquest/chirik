@@ -42,10 +42,10 @@ const (
 	KEXInterval        = 500 * time.Millisecond
 	KEXTimeout         = 10 * time.Second
 	RequestInterval    = 500 * time.Millisecond
-	RequestAttempts    = 3
+	RequestAttempts    = 20
 	ResponseTimeout    = 10 * time.Second
 	RelayFallbackDelay = 2 * time.Second
-	PeerTTL            = time.Second
+	PeerTTL            = 5 * time.Second
 	EntryTTL           = 24 * time.Hour
 
 	relayPrefixBytes      = 1

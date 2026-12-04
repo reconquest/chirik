@@ -43,13 +43,20 @@ type Keys struct {
 	Receive [32]byte
 }
 
+const replayWindowSize = 64
+
+type replayWindow struct {
+	highest uint64
+	seen    uint64
+}
+
 type Session struct {
 	send cipher.AEAD
 	recv cipher.AEAD
 
-	mu       sync.Mutex
-	sendSeq  [256]uint64
-	recvLast [256]uint64
+	mu         sync.Mutex
+	sendSeq    [256]uint64
+	recvWindow [256]replayWindow
 }
 
 func KeyPairGenerate() (*KeyPair, error) {
@@ -169,15 +176,16 @@ func (session *Session) Seal(kind byte, payload []byte) ([]byte, error) {
 func (session *Session) Open(
 	packet []byte,
 ) (byte, uint64, []byte, error) {
-	kind, seq, aad, ciphertext, ok := proto.EnvelopeParse(packet)
-	if !ok {
+	kind, seq, aad, ciphertext, valid := proto.EnvelopeParse(packet)
+	if !valid {
 		return 0, 0, nil, ErrPacket
 	}
 
 	session.mu.Lock()
 	defer session.mu.Unlock()
 
-	if seq <= session.recvLast[kind] {
+	candidate, ok := session.recvWindow[kind].candidate(kind, seq)
+	if !ok {
 		return kind, seq, nil, ErrReplay
 	}
 
@@ -192,9 +200,41 @@ func (session *Session) Open(
 		return kind, seq, nil, ErrPayload
 	}
 
-	session.recvLast[kind] = seq
+	session.recvWindow[kind] = candidate
 
 	return kind, seq, payload, nil
+}
+
+func (window replayWindow) candidate(
+	kind byte,
+	seq uint64,
+) (replayWindow, bool) {
+	if kind != proto.Type_Audio && kind != proto.Type_Relay {
+		return replayWindow{highest: seq}, seq > window.highest
+	}
+
+	if seq > window.highest {
+		seen := uint64(1)
+		if gap := seq - window.highest; gap < replayWindowSize {
+			seen |= window.seen << gap
+		}
+
+		return replayWindow{highest: seq, seen: seen}, true
+	}
+
+	age := window.highest - seq
+	if age >= replayWindowSize {
+		return window, false
+	}
+
+	bit := uint64(1) << age
+	if window.seen&bit != 0 {
+		return window, false
+	}
+
+	window.seen |= bit
+
+	return window, true
 }
 
 func keyPairNew(private *ecdh.PrivateKey) *KeyPair {

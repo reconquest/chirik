@@ -41,8 +41,9 @@ func (client *client) initialLink() (*link, error) {
 }
 
 func (client *client) packetHandle(packet datagram) {
+	now := packet.arrivalTime()
 	if public, ok := proto.KEXParse(packet.data); ok {
-		client.kexHandle(packet.addr, public, time.Now())
+		client.kexHandle(packet.addr, public, now)
 
 		return
 	}
@@ -64,7 +65,7 @@ func (client *client) packetHandle(packet datagram) {
 			continue
 		}
 
-		client.encryptedHandle(item, kind, seq, payload, packet.data)
+		client.encryptedHandle(item, kind, seq, payload, packet.data, now)
 
 		return
 	}
@@ -179,6 +180,8 @@ func (client *client) linkKEXComplete(
 		return
 	}
 
+	linkPlaybackClose(item)
+
 	item.peerPublic = peerPublic
 	item.voice = voice
 	item.lastSeen = now
@@ -219,9 +222,9 @@ func (client *client) encryptedHandle(
 	seq uint64,
 	payload []byte,
 	packet []byte,
+	now time.Time,
 ) bool {
 	wasEligible := item.audioEligible
-	now := time.Now()
 
 	if !client.encryptedPayloadHandle(item, kind, seq, payload, now) {
 		return false
@@ -264,21 +267,25 @@ func (client *client) encryptedPayloadHandle(
 		return client.muteStateReceive(item, payload)
 
 	case proto.Type_Relay:
-		return client.relayEncryptedHandle(item, payload)
+		return client.relayEncryptedHandle(item, payload, now)
 
 	default:
 		return false
 	}
 }
 
-func (client *client) relayEncryptedHandle(item *link, payload []byte) bool {
+func (client *client) relayEncryptedHandle(
+	item *link,
+	payload []byte,
+	now time.Time,
+) bool {
 	if !item.peerex {
 		return false
 	}
 
 	source, inner, ok := proto.RelayParse(payload)
 
-	return ok && client.relayPacketHandle(source, inner)
+	return ok && client.relayPacketHandle(source, inner, now)
 }
 
 func (client *client) requestHandle(

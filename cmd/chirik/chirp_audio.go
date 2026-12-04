@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/binary"
-	"fmt"
 	"io"
 	"math"
 	"sync"
@@ -220,33 +219,7 @@ func (client *client) voicePacketSend(item *link, packet []byte) error {
 	return nil
 }
 
-func (item *link) decodeAudio(payload []byte) ([]int16, error) {
-	if item.decoder == nil {
-		decoder, err := opus.NewDecoder(proto.SampleRate, proto.Channels)
-		if err != nil {
-			return nil, karma.Format(err, "create Opus decoder")
-		}
-
-		item.decoder = decoder
-	}
-
-	pcm := make([]int16, proto.FrameSamples)
-
-	samples, err := item.decoder.Decode(payload, pcm)
-	if err != nil {
-		return nil, karma.Format(err, "decode Opus packet")
-	}
-
-	if samples != proto.FrameSamples {
-		return nil, fmt.Errorf(
-			"decoded %d samples, want %d", samples, proto.FrameSamples,
-		)
-	}
-
-	return pcm, nil
-}
-
-func (client *client) audioReceive(
+func (*client) audioReceive(
 	item *link,
 	seq uint64,
 	payload []byte,
@@ -257,55 +230,36 @@ func (client *client) audioReceive(
 		return false
 	}
 
-	if item.playback == nil {
-		return true
+	if item.playback != nil {
+		item.playout.add(seq, payload, now)
 	}
-
-	missing := uint64(0)
-	if item.lastAudioSeq != 0 {
-		missing = seq - item.lastAudioSeq - 1
-	}
-
-	pcm, err := item.decodeAudio(payload)
-	if err != nil {
-		if client.logger != nil {
-			client.logger.Print(
-				"ERROR ", karma.Format(err, "decode peer audio"),
-			)
-		}
-
-		return false
-	}
-
-	if missing != 0 {
-		item.concealer.Recover(pcm)
-	} else {
-		item.concealer.Track(pcm)
-	}
-
-	pcmBytes := make([]byte, len(pcm)*pcmSampleBytes)
-	for index, sample := range pcm {
-		binary.LittleEndian.PutUint16(
-			pcmBytes[pcmSampleBytes*index:],
-			uint16(sample),
-		)
-	}
-
-	client.peerPlaybackWrite(item, pcmBytes)
-
-	item.lastAudioSeq = seq
-	item.lastSeen = now
 
 	return true
 }
 
+func audioPCMBytes(pcm []int16) []byte {
+	data := make([]byte, len(pcm)*pcmSampleBytes)
+	for index, sample := range pcm {
+		binary.LittleEndian.PutUint16(
+			data[pcmSampleBytes*index:],
+			uint16(sample),
+		)
+	}
+
+	return data
+}
+
 func (client *client) peerPlaybackWrite(item *link, data []byte) {
-	_, err := item.playback.Write(data)
-	if err == nil {
+	written, err := item.playback.Write(data)
+	if err == nil && written == len(data) {
 		return
 	}
 
-	linkPlaybackClose(item)
+	if err == nil {
+		err = io.ErrShortWrite
+	}
+
+	linkPlaybackStreamClose(item)
 
 	if client.logger != nil {
 		client.logger.Print("ERROR ", karma.Format(err, "write peer playback"))

@@ -389,28 +389,6 @@ func TestExchangeEntriesSweep(t *testing.T) {
 	}
 }
 
-func TestExchangeRunRejectsInvalidArguments(t *testing.T) {
-	tests := []struct {
-		name string
-		args []string
-		code int
-	}{
-		{name: "missing address", code: 2},
-		{name: "missing port", args: []string{"127.0.0.1"}, code: 1},
-		{name: "invalid address", args: []string{"bad address"}, code: 1},
-		{name: "zero port", args: []string{"127.0.0.1:0"}, code: 1},
-		{name: "extra argument", args: []string{"127.0.0.1:7777", "extra"}, code: 2},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			var stderr bytes.Buffer
-			if code := exchangeRun(test.args, &stderr); code != test.code {
-				t.Fatalf("exchange run = %d, want %d; stderr=%q", code, test.code, stderr.String())
-			}
-		})
-	}
-}
-
 func TestExchangeAddrResolve(t *testing.T) {
 	for _, test := range []struct {
 		name string

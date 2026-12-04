@@ -12,7 +12,7 @@ test:
 	$(GO) test ./...
 
 test-audio:
-	CHIRIK_AUDIO_TEST_DIR="$(CURDIR)/_tmp/audio-quality" $(GO) test -count=1 -v ./cmd/chirik -run '^TestAudioQuality$$'
+	CHIRIK_AUDIO_TEST_DIR="$(CURDIR)/_tmp/audio-quality" $(GO) test -count=1 -v ./cmd/chirik -run '^TestAudio'
 
 lint:
 	$(GO) vet ./...

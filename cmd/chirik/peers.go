@@ -307,6 +307,13 @@ func (client *client) linkSeenRemove(item *link) {
 }
 
 func linkPlaybackClose(item *link) {
+	item.playout.reset()
+	linkPlaybackStreamClose(item)
+}
+
+func linkPlaybackStreamClose(item *link) {
+	item.playout.stop()
+
 	if item.playback == nil {
 		return
 	}

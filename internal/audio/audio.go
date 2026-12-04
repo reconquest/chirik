@@ -19,6 +19,7 @@ const (
 	pcmSampleBytes = 2
 
 	bufferChunks        = 32
+	voiceBufferChunks   = 4
 	playbackFadeSamples = 120
 )
 
@@ -138,7 +139,14 @@ func (device *Device) closedState() bool {
 }
 
 func (device *Device) PlaybackOpen(mediaName string) (*Playback, error) {
-	buffer := pcmBufferNew(true)
+	return device.newPlayback(mediaName, voiceBufferChunks)
+}
+
+func (device *Device) newPlayback(
+	mediaName string,
+	capacity int,
+) (*Playback, error) {
+	buffer := pcmBufferWithCapacity(true, capacity)
 	options := []pulse.PlaybackOption{
 		pulse.PlaybackSampleRate(proto.SampleRate),
 		pulse.PlaybackChannels(pulseproto.ChannelMap{pulseproto.ChannelMono}),
@@ -194,7 +202,7 @@ func (device *Device) PlaybackOpen(mediaName string) (*Playback, error) {
 }
 
 func (device *Device) CuePlaybackOpen(mediaName string) (*Playback, error) {
-	playback, err := device.PlaybackOpen(mediaName)
+	playback, err := device.newPlayback(mediaName, bufferChunks)
 	if err != nil {
 		return nil, err
 	}
@@ -316,8 +324,12 @@ func devicesResolve(
 }
 
 func pcmBufferNew(silence bool) *pcmBuffer {
+	return pcmBufferWithCapacity(silence, bufferChunks)
+}
+
+func pcmBufferWithCapacity(silence bool, capacity int) *pcmBuffer {
 	return &pcmBuffer{
-		chunks:  make(chan []byte, bufferChunks),
+		chunks:  make(chan []byte, capacity),
 		done:    make(chan struct{}),
 		silence: silence,
 	}

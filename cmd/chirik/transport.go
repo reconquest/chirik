@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"time"
 
 	"github.com/reconquest/karma-go"
 
@@ -13,8 +14,17 @@ import (
 const packetQueueSize = 512
 
 type datagram struct {
-	data []byte
-	addr *net.UDPAddr
+	data     []byte
+	addr     *net.UDPAddr
+	received time.Time
+}
+
+func (packet datagram) arrivalTime() time.Time {
+	if packet.received.IsZero() {
+		return time.Now()
+	}
+
+	return packet.received
 }
 
 type transport struct {
@@ -69,8 +79,9 @@ func (transport *transport) readLoop() {
 		}
 
 		packet := datagram{
-			data: append([]byte(nil), buffer[:readCount]...),
-			addr: addr,
+			data:     append([]byte(nil), buffer[:readCount]...),
+			addr:     addr,
+			received: time.Now(),
 		}
 		select {
 		case transport.packets <- packet:

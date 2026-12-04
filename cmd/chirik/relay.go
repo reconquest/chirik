@@ -123,6 +123,8 @@ func (client *client) relayCandidateProbe(
 }
 
 func (client *client) relayCandidateRestart(item *link, now time.Time) error {
+	linkPlaybackClose(item)
+
 	pair, err := sessioncrypto.KeyPairGenerate()
 	if err != nil {
 		return karma.Format(err, "generate relay key pair")
@@ -197,13 +199,14 @@ func (client *client) activePeerex() *link {
 func (client *client) relayPacketHandle(
 	source proto.Handle,
 	inner []byte,
+	now time.Time,
 ) bool {
 	if source == client.cfg.handle || !relayInnerValid(inner) {
 		return false
 	}
 
 	if public, ok := proto.KEXParse(inner); ok {
-		client.relayKEXHandle(source, public, time.Now())
+		client.relayKEXHandle(source, public, now)
 
 		return true
 	}
@@ -222,7 +225,7 @@ func (client *client) relayPacketHandle(
 		return false
 	}
 
-	return client.encryptedHandle(item, kind, seq, payload, inner)
+	return client.encryptedHandle(item, kind, seq, payload, inner, now)
 }
 
 func (client *client) relayKEXHandle(
@@ -231,18 +234,12 @@ func (client *client) relayKEXHandle(
 	now time.Time,
 ) {
 	item := client.relayLink(handle)
-	if item != nil && item.voice != nil && item.peerPublic == peerPublic {
-		if now.Sub(item.lastKEXSent) >= proto.KEXInterval {
-			err := client.linkKEXSend(item, now)
-			if err != nil {
-				client.linkRemove(item, err.Error())
-			}
-		}
-
+	if client.relayKEXEstablished(item, peerPublic, now) {
 		return
 	}
 
 	kexReply := item != nil
+
 	if item == nil {
 		pair, err := sessioncrypto.KeyPairGenerate()
 		if err != nil {
@@ -269,6 +266,29 @@ func (client *client) relayKEXHandle(
 	}
 
 	client.linkKEXComplete(item, peerPublic, now, kexReply)
+}
+
+func (client *client) relayKEXEstablished(
+	item *link,
+	peerPublic [sessioncrypto.PublicKeyBytes]byte,
+	now time.Time,
+) bool {
+	if item == nil || item.voice == nil {
+		return false
+	}
+
+	if item.peerPublic != peerPublic {
+		return true
+	}
+
+	if now.Sub(item.lastKEXSent) >= proto.KEXInterval {
+		err := client.linkKEXSend(item, now)
+		if err != nil {
+			client.linkRemove(item, err.Error())
+		}
+	}
+
+	return true
 }
 
 func (client *client) relayPeerListSend(item *link) error {
