@@ -193,9 +193,13 @@ func (client *client) linkKEXComplete(
 	item.responseDeadline = now.Add(proto.ResponseTimeout)
 
 	publicKey := base64.StdEncoding.EncodeToString(peerPublic[:])
+	details := karma.Describe("peer", linkEndpoint(item))
 
-	client.output.lineWrite(karma.
-		Describe("peer", linkEndpoint(item)).
+	if handle, known := item.identity(); known {
+		details = details.Describe("handle", handle)
+	}
+
+	client.output.lineWrite(details.
 		Describe("public_key", publicKey).
 		Format(nil, "peer key received"),
 	)
@@ -361,7 +365,7 @@ func (client *client) peerListHandle(
 		return false
 	}
 
-	client.peerListExchangeActivate(item, now, len(records) == 0)
+	client.peerListExchangeActivate(item, now)
 
 	if !item.peerex {
 		item.responseReceived = true
@@ -411,7 +415,6 @@ func (client *client) peerListPromote(
 func (client *client) peerListExchangeActivate(
 	item *link,
 	now time.Time,
-	emptyList bool,
 ) {
 	if !item.peerex {
 		return
@@ -424,8 +427,7 @@ func (client *client) peerListExchangeActivate(
 	item.requestAttempts = 0
 	item.requestNext = time.Time{}
 
-	registrationReply := emptyList || (client.cfg.tcp && !item.responseReceived)
-	if !active || registrationReply {
+	if !active || !item.responseReceived {
 		item.registrationNext = time.Time{}
 
 		if item.initiated {
