@@ -230,6 +230,8 @@ func (*client) audioReceive(
 		return false
 	}
 
+	item.loss.add(seq, now)
+
 	if item.playback != nil {
 		item.playout.add(seq, payload, now)
 	}

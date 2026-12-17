@@ -26,6 +26,7 @@ type peerBitrate struct {
 	handle        proto.Handle
 	bytesReceived uint64
 	bytesSent     uint64
+	loss          float64
 }
 
 type output struct {
@@ -54,10 +55,12 @@ func (output *output) bitrateWrite(rates []peerBitrate, elapsed time.Duration) {
 		}
 
 		output.writef(
-			terminalLineClear+"%-16s | in %8.2f kbit/s | out %8.2f kbit/s",
+			terminalLineClear+"%-16s | in %8.2f kbit/s | out %8.2f kbit/s"+
+				" | loss %6.2f %%",
 			rate.handle,
 			float64(rate.bytesReceived)*factor,
 			float64(rate.bytesSent)*factor,
+			rate.loss,
 		)
 	}
 
@@ -125,6 +128,8 @@ func (output *output) bitrateClearLocked() {
 func (client *client) peerBitrates() []peerBitrate {
 	var rates []peerBitrate
 
+	now := time.Now()
+
 	for _, links := range client.links {
 		for _, item := range links {
 			if item.peerex || !item.stateActive() || !item.audioEligible ||
@@ -141,6 +146,7 @@ func (client *client) peerBitrates() []peerBitrate {
 				handle:        item.handle,
 				bytesReceived: bytesReceived - item.sampledReceivedBytes,
 				bytesSent:     bytesSent - item.sampledSentBytes,
+				loss:          item.loss.percent(now),
 			})
 			item.sampledSentBytes = bytesSent
 			item.sampledReceivedBytes = bytesReceived
