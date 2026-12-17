@@ -109,8 +109,8 @@ func TestOutput(t *testing.T) {
 		},
 		time.Second,
 	)
-	want := terminalLineClear + "Alice            | in   107.20 kbit/s | out   214.40 kbit/s\n" +
-		terminalLineClear + "Bob              | in    53.60 kbit/s | out   107.20 kbit/s"
+	want := terminalLineClear + "Alice            | in   107.20 kbit/s | out   214.40 kbit/s | loss   0.00 %\n" +
+		terminalLineClear + "Bob              | in    53.60 kbit/s | out   107.20 kbit/s | loss   0.00 %"
 	if stdout.String() != want {
 		t.Fatalf("bitrate output = %q, want %q", stdout.String(), want)
 	}
@@ -121,7 +121,7 @@ func TestOutput(t *testing.T) {
 		time.Second,
 	)
 	want = terminalLineClear + terminalCursorUp + terminalLineClear +
-		terminalLineClear + "Alice            | in    53.60 kbit/s | out   107.20 kbit/s"
+		terminalLineClear + "Alice            | in    53.60 kbit/s | out   107.20 kbit/s | loss   0.00 %"
 	if stdout.String() != want {
 		t.Fatalf("bitrate redraw = %q, want %q", stdout.String(), want)
 	}
@@ -182,8 +182,8 @@ func TestManagerPeerBitrates(t *testing.T) {
 
 	rates := m.peerBitrates()
 	if len(rates) != 2 ||
-		rates[0] != (peerBitrate{handle: "Alice", bytesReceived: 2000, bytesSent: 1000}) ||
-		rates[1] != (peerBitrate{handle: "Bob", bytesReceived: 4000, bytesSent: 3000}) {
+		rates[0] != (peerBitrate{handle: "Alice", bytesReceived: 2000, bytesSent: 1000, loss: 0}) ||
+		rates[1] != (peerBitrate{handle: "Bob", bytesReceived: 4000, bytesSent: 3000, loss: 0}) {
 		t.Fatalf("first peer bitrates = %+v", rates)
 	}
 
@@ -193,8 +193,8 @@ func TestManagerPeerBitrates(t *testing.T) {
 	bob.counters.sentBytes.Add(300)
 	rates = m.peerBitrates()
 	if len(rates) != 2 ||
-		rates[0] != (peerBitrate{handle: "Alice", bytesReceived: 200, bytesSent: 100}) ||
-		rates[1] != (peerBitrate{handle: "Bob", bytesReceived: 400, bytesSent: 300}) {
+		rates[0] != (peerBitrate{handle: "Alice", bytesReceived: 200, bytesSent: 100, loss: 0}) ||
+		rates[1] != (peerBitrate{handle: "Bob", bytesReceived: 400, bytesSent: 300, loss: 0}) {
 		t.Fatalf("delta peer bitrates = %+v", rates)
 	}
 }

@@ -54,6 +54,7 @@ type link struct {
 	playout  voicePlayout
 
 	counters             counters
+	loss                 packetLoss
 	sampledSentBytes     uint64
 	sampledReceivedBytes uint64
 }
